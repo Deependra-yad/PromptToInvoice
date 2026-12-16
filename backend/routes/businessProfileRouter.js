@@ -10,18 +10,19 @@ const businessProfileRouter = express.Router();
 businessProfileRouter.use(requireAuth);
 
 
-// multer setup
-const storage = multer.diskStorage({
-    destination: (req, file, cb) =>{
-        cb(null,path.join(process.cwd(),"uploads"));
-    },
-    filename:(req, file, cb)=>{
-       const unique = Date.now() + "-" + Math.round(Math.random() * 1e9);
-       const ext = path.extname(file.originalname);
-       cb(null, `business-${unique}${ext}`);
-    },
-    
-});
+// multer setup (use memory storage on Vercel serverless where disk is read-only)
+const storage = process.env.VERCEL
+    ? multer.memoryStorage()
+    : multer.diskStorage({
+        destination: (req, file, cb) =>{
+            cb(null,path.join(process.cwd(),"uploads"));
+        },
+        filename:(req, file, cb)=>{
+           const unique = Date.now() + "-" + Math.round(Math.random() * 1e9);
+           const ext = path.extname(file.originalname);
+           cb(null, `business-${unique}${ext}`);
+        },
+    });
 
 const upload = multer({storage});
 

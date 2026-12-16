@@ -1,8 +1,16 @@
 import BusinessProfile from "../models/businessProfileModel.js";
 
-const API_BASE = 'http://localhost:4000';
+const API_BASE = process.env.API_BASE_URL || (process.env.VERCEL ? "" : "http://localhost:4000");
 
 // file to url
+function fileToUrl(file) {
+  if (!file) return null;
+  if (file.buffer) {
+    const mime = file.mimetype || "image/png";
+    return `data:${mime};base64,${file.buffer.toString("base64")}`;
+  }
+  return `${API_BASE}/uploads/${file.filename}`;
+}
 
 function uploadedFilesToUrls(req) {
   const urls = {};
@@ -12,9 +20,9 @@ function uploadedFilesToUrls(req) {
   const stampArr = req.files.stampName || req.files.stamp || [];
   const sigArr = req.files.signatureNameMeta || req.files.signature || [];
 
-  if (logoArr[0]) urls.logoUrl = `${API_BASE}/uploads/${logoArr[0].filename}`;
-  if (stampArr[0]) urls.stampUrl = `${API_BASE}/uploads/${stampArr[0].filename}`;
-  if (sigArr[0]) urls.signatureUrl = `${API_BASE}/uploads/${sigArr[0].filename}`;
+  if (logoArr[0]) urls.logoUrl = fileToUrl(logoArr[0]);
+  if (stampArr[0]) urls.stampUrl = fileToUrl(stampArr[0]);
+  if (sigArr[0]) urls.signatureUrl = fileToUrl(sigArr[0]);
 
   return urls;
 }
