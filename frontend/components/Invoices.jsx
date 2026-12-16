@@ -454,8 +454,8 @@ export default function InvoicesPage() {
     async function handleGenerateFromAI(rawText) {
         setAiLoading(true);
         try {
-            // Prefer server-side AI if available
-            if (API_BASE) {
+            // Prefer server-side AI if available (empty string = same-origin /api on Vercel)
+            if (typeof API_BASE === "string") {
                 const token = await obtainToken();
                 const aiRes = await fetch(`${API_BASE}/api/ai/generate`, {
                     method: "POST",
