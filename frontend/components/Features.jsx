@@ -143,8 +143,8 @@ const Features = () => {
 
         {/* bottom cta */}
         <div className={featuresStyles.bottomCtaContainer}>
-         <button className={featuresStyles.bottomCtaButton}>
-            <span>{featuresStyles.bottomCtaButtonText}</span>
+         <a href="/signup" className={featuresStyles.bottomCtaButton}>
+            <span>Start Creating Free</span>
              {/* Bottom CTA */}
             <svg
               className={featuresStyles.bottomCtaButtonIcon}
@@ -159,7 +159,7 @@ const Features = () => {
                 d="M9 5l7 7-7 7"
               />
             </svg>
-         </button>
+         </a>
         </div>
       </div>
     </section>

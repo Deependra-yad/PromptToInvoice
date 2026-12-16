@@ -1,19 +1,23 @@
 import mongoose from "mongoose";
 import Invoice from "../models/invoiceModel.js";
+import BusinessProfile from "../models/businessProfileModel.js";
 import path from "path";
 
-const API_BASE = "http://localhost:4000";
+const API_BASE = process.env.API_BASE_URL || (process.env.VERCEL ? "" : "http://localhost:4000");
 
-function computeTotals(items = [], taxPercent = 0) {
+function computeTotals(items = [], taxPercent = 0, discountPercent = 0) {
   const safe = Array.isArray(items) ? items.filter(Boolean) : [];
   const subtotal = safe.reduce(
     (sum, item) =>
       sum + Number(item.qty || 0) * Number(item.unitPrice || 0),
     0
   );
-  const tax = (subtotal * Number(taxPercent || 0)) / 100;
-  const total = subtotal + tax;
-  return { subtotal, tax, total };
+  const clampedDiscount = Math.min(100, Math.max(0, Number(discountPercent || 0)));
+  const discountAmount = (subtotal * clampedDiscount) / 100;
+  const taxableSubtotal = Math.max(0, subtotal - discountAmount);
+  const tax = (taxableSubtotal * Number(taxPercent || 0)) / 100;
+  const total = taxableSubtotal + tax;
+  return { subtotal, discountAmount, tax, total };
 }
 
 function parseItemField(val) {
@@ -159,9 +163,19 @@ export async function createInvoice(req, res) {
     const taxPercent = Number(
       body.taxPercent ?? body.tax ?? body.defaultTaxPercent ?? 0
     );
+    const discountPercent = Math.min(
+      100,
+      Math.max(0, Number(body.discountPercent ?? 0))
+    );
 
-    const totals = computeTotals(items, taxPercent);
+    const totals = computeTotals(items, taxPercent, discountPercent);
     const fileUrls = uploadedFilesToUrls(req);
+
+    // Auto-fill business profile defaults only if the sender business name wasn't provided
+    let profile = null;
+    if (!body.fromBusinessName) {
+      profile = await BusinessProfile.findOne({ owner: userId }).lean().catch(() => null);
+    }
 
     const invoiceNumberProvided =
       typeof body.invoiceNumber === "string" && body.invoiceNumber.trim()
@@ -190,30 +204,34 @@ export async function createInvoice(req, res) {
       invoiceNumber,
       issueDate: body.issueDate || new Date().toISOString().slice(0, 10),
       dueDate: body.dueDate || "",
-      fromBusinessName: body.fromBusinessName || "",
-      fromEmail: body.fromEmail || "",
-      fromAddress: body.fromAddress || "",
-      fromPhone: body.fromPhone || "",
-      fromTaxId: body.fromTaxId || body.fromGst || "", // Support legacy GST field
+      fromBusinessName: body.fromBusinessName || profile?.businessName || "",
+      fromEmail: body.fromEmail || profile?.email || "",
+      fromAddress: body.fromAddress || profile?.address || "",
+      fromPhone: body.fromPhone || profile?.phone || "",
+      fromTaxId: body.fromTaxId || body.fromGst || profile?.taxId || "", // Support legacy GST field
       client: normalizeClient(body.client),
       items,
       subtotal: totals.subtotal,
+      discountPercent,
+      discountAmount: totals.discountAmount,
       tax: totals.tax,
       total: totals.total,
       currency: body.currency || "USD",
       status: body.status ? String(body.status).toLowerCase() : "draft",
       taxPercent,
       logoDataUrl:
-        fileUrls.logoDataUrl || body.logoDataUrl || body.logo || null,
+        fileUrls.logoDataUrl || body.logoDataUrl || body.logo || profile?.logoUrl || null,
       stampDataUrl:
-        fileUrls.stampDataUrl || body.stampDataUrl || body.stamp || null,
+        fileUrls.stampDataUrl || body.stampDataUrl || body.stamp || profile?.stampUrl || null,
       signatureDataUrl:
         fileUrls.signatureDataUrl ||
         body.signatureDataUrl ||
         body.signature ||
+        profile?.signatureUrl ||
         null,
-      signatureName: body.signatureName || "",
-      signatureTitle: body.signatureTitle || "",
+      signatureName: body.signatureName || profile?.signatureOwnerName || "",
+      signatureTitle: body.signatureTitle || profile?.signatureOwnerTitle || "",
+      paymentTerms: body.paymentTerms || "",
       notes: body.notes || body.aiSource || "",
     });
 
@@ -412,8 +430,12 @@ export async function updateInvoice(req, res) {
         existing.taxPercent ??
         0
     );
+    const discountPercent = Math.min(
+      100,
+      Math.max(0, Number(body.discountPercent ?? existing.discountPercent ?? 0))
+    );
 
-    const totals = computeTotals(items, taxPercent);
+    const totals = computeTotals(items, taxPercent, discountPercent);
     const fileUrls = uploadedFilesToUrls(req);
 
     const update = {
@@ -433,6 +455,8 @@ export async function updateInvoice(req, res) {
           : existing.client,
       items,
       subtotal: totals.subtotal,
+      discountPercent,
+      discountAmount: totals.discountAmount,
       tax: totals.tax,
       total: totals.total,
       currency: body.currency ?? existing.currency,
@@ -457,7 +481,8 @@ export async function updateInvoice(req, res) {
         existing.signatureDataUrl,
       signatureName: body.signatureName ?? existing.signatureName,
       signatureTitle: body.signatureTitle ?? existing.signatureTitle,
-      notes: body.notes ?? body.aiSource ?? existing.notes,
+      paymentTerms: body.paymentTerms ?? existing.paymentTerms ?? "",
+      notes: body.notes ?? body.aiSource ?? existing.notes ?? "",
     };
 
     const updated = await Invoice.findByIdAndUpdate(
@@ -519,5 +544,87 @@ export async function deleteInvoice(req, res) {
       success: false,
       message: "Server Error",
     });
+  }
+}
+
+// QUICK STATUS UPDATE
+export async function updateInvoiceStatus(req, res) {
+  try {
+    const userId = req.userId;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Authentication required." });
+    }
+
+    const { id } = req.params;
+    const rawStatus = String(req.body?.status || "").trim().toLowerCase();
+    const allowed = ["draft", "unpaid", "paid", "overdue"];
+    if (!allowed.includes(rawStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid status. Allowed: ${allowed.join(", ")}`,
+      });
+    }
+
+    const query = isObjectIdString(id)
+      ? { _id: id, owner: userId }
+      : { invoiceNumber: id, owner: userId };
+
+    const updated = await Invoice.findOneAndUpdate(
+      query,
+      { $set: { status: rawStatus } },
+      { new: true, runValidators: true }
+    );
+
+    if (!updated) {
+      return res.status(404).json({ success: false, message: "Invoice not found" });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Invoice marked as ${rawStatus}`,
+      data: updated,
+    });
+  } catch (err) {
+    console.error("updateInvoiceStatus error:", err);
+    return res.status(500).json({ success: false, message: "Server Error" });
+  }
+}
+
+// DUPLICATE INVOICE
+export async function duplicateInvoice(req, res) {
+  try {
+    const userId = req.userId;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Authentication required." });
+    }
+
+    const { id } = req.params;
+    const query = isObjectIdString(id)
+      ? { _id: id, owner: userId }
+      : { invoiceNumber: id, owner: userId };
+
+    const existing = await Invoice.findOne(query).lean();
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "Invoice not found" });
+    }
+
+    const newNumber = await generateUniqueInvoiceNumber();
+    const { _id, createdAt, updatedAt, __v, ...rest } = existing;
+
+    const copy = await Invoice.create({
+      ...rest,
+      invoiceNumber: newNumber,
+      issueDate: new Date().toISOString().slice(0, 10),
+      status: "draft",
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Invoice duplicated",
+      data: copy,
+    });
+  } catch (err) {
+    console.error("duplicateInvoice error:", err);
+    return res.status(500).json({ success: false, message: "Server Error" });
   }
 }

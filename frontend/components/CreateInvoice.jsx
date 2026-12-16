@@ -104,15 +104,18 @@ function currencyFmt(amount = 0, currency = "USD") {
     return `${currency} ${amount}`;
   }
 }
-function computeTotals(items = [], taxPercent = 0) {
+function computeTotals(items = [], taxPercent = 0, discountPercent = 0) {
   const safe = Array.isArray(items) ? items.filter(Boolean) : [];
   const subtotal = safe.reduce(
     (s, it) => s + Number(it.qty || 0) * Number(it.unitPrice || 0),
     0
   );
-  const tax = (subtotal * Number(taxPercent || 0)) / 100;
-  const total = subtotal + tax;
-  return { subtotal, tax, total };
+  const clampedDiscount = Math.min(100, Math.max(0, Number(discountPercent || 0)));
+  const discountAmount = (subtotal * clampedDiscount) / 100;
+  const taxableSubtotal = Math.max(0, subtotal - discountAmount);
+  const tax = (taxableSubtotal * Number(taxPercent || 0)) / 100;
+  const total = taxableSubtotal + tax;
+  return { subtotal, discountAmount, tax, total };
 }
 
 /* ---------- icons ---------- (kept same as before) */
@@ -663,14 +666,17 @@ export default function CreateInvoice() {
         currency: invoice.currency || "USD",
         status: invoice.status || "draft",
         taxPercent: Number(invoice.taxPercent ?? 18),
-        subtotal: computeTotals(items, invoice.taxPercent).subtotal,
-        tax: computeTotals(items, invoice.taxPercent).tax,
-        total: computeTotals(items, invoice.taxPercent).total,
+        discountPercent: Number(invoice.discountPercent ?? 0),
+        discountAmount: computeTotals(items, invoice.taxPercent, invoice.discountPercent).discountAmount,
+        subtotal: computeTotals(items, invoice.taxPercent, invoice.discountPercent).subtotal,
+        tax: computeTotals(items, invoice.taxPercent, invoice.discountPercent).tax,
+        total: computeTotals(items, invoice.taxPercent, invoice.discountPercent).total,
         logoDataUrl: invoice.logoDataUrl || null,
         stampDataUrl: invoice.stampDataUrl || null,
         signatureDataUrl: invoice.signatureDataUrl || null,
         signatureName: invoice.signatureName || "",
         signatureTitle: invoice.signatureTitle || "",
+        paymentTerms: invoice.paymentTerms || "",
         notes: invoice.notes || "",
         localId: invoice.id,
       };
@@ -773,9 +779,10 @@ export default function CreateInvoice() {
         const preparedLocal = {
           ...invoice,
           items,
-          subtotal: computeTotals(items, invoice.taxPercent).subtotal,
-          tax: computeTotals(items, invoice.taxPercent).tax,
-          total: computeTotals(items, invoice.taxPercent).total,
+          discountAmount: computeTotals(items, invoice.taxPercent, invoice.discountPercent).discountAmount,
+          subtotal: computeTotals(items, invoice.taxPercent, invoice.discountPercent).subtotal,
+          tax: computeTotals(items, invoice.taxPercent, invoice.discountPercent).tax,
+          total: computeTotals(items, invoice.taxPercent, invoice.discountPercent).total,
         };
         if (isEditing) {
           const idx = all.findIndex(
@@ -806,15 +813,16 @@ export default function CreateInvoice() {
     const prepared = {
       ...invoice,
       items,
-      subtotal: computeTotals(items, invoice.taxPercent).subtotal,
-      tax: computeTotals(items, invoice.taxPercent).tax,
-      total: computeTotals(items, invoice.taxPercent).total,
+      discountAmount: computeTotals(items, invoice.taxPercent, invoice.discountPercent).discountAmount,
+      subtotal: computeTotals(items, invoice.taxPercent, invoice.discountPercent).subtotal,
+      tax: computeTotals(items, invoice.taxPercent, invoice.discountPercent).tax,
+      total: computeTotals(items, invoice.taxPercent, invoice.discountPercent).total,
     };
     setNavState(invoice.id, prepared);
     router.push(`/app/invoices/${invoice.id}/preview`);
   }
 
-  const totals = computeTotals(items, invoice?.taxPercent ?? 18);
+  const totals = computeTotals(items, invoice?.taxPercent ?? 18, invoice?.discountPercent ?? 0);
 
   /* ---------- JSX (kept structure, invoiceNumber input prefills generated value) ---------- */
   return (
@@ -1299,6 +1307,37 @@ export default function CreateInvoice() {
               </button>
             </div>
           </div>
+
+          {/* Payment Terms & Notes */}
+          <div className={createInvoiceStyles.cardContainer}>
+            <div className={createInvoiceStyles.cardHeaderContainer}>
+              <h3 className={createInvoiceStyles.cardSubtitle}>
+                Payment Terms & Additional Notes
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className={createInvoiceStyles.label}>Payment Terms</label>
+                <textarea
+                  rows={3}
+                  placeholder="e.g. Payment is due within 30 days of the invoice date."
+                  value={invoice.paymentTerms || ""}
+                  onChange={(e) => updateInvoiceField("paymentTerms", e.target.value)}
+                  className={`${createInvoiceStyles.input} ${createInvoiceCustomStyles.inputPlaceholder}`}
+                />
+              </div>
+              <div>
+                <label className={createInvoiceStyles.label}>Additional Notes</label>
+                <textarea
+                  rows={3}
+                  placeholder="e.g. Thank you for your business. Bank details or special instructions."
+                  value={invoice.notes || ""}
+                  onChange={(e) => updateInvoiceField("notes", e.target.value)}
+                  className={`${createInvoiceStyles.input} ${createInvoiceCustomStyles.inputPlaceholder}`}
+                />
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Right Column */}
@@ -1403,7 +1442,36 @@ export default function CreateInvoice() {
               <div className="space-y-3">
                 <div>
                   <label className={createInvoiceStyles.label}>
-                    Tax Percentage
+                    Discount Percentage (%)
+                  </label>
+                  <input
+                    type="number"
+                    value={invoice.discountPercent ?? 0}
+                    onChange={(e) =>
+                      updateInvoiceField(
+                        "discountPercent",
+                        Math.min(100, Math.max(0, Number(e.target.value || 0)))
+                      )
+                    }
+                    className={createInvoiceStyles.inputCenter}
+                    min="0"
+                    max="100"
+                    step="0.5"
+                  />
+                </div>
+
+                {totals.discountAmount > 0 && (
+                  <div className={createInvoiceStyles.taxRow}>
+                    <div className="text-sm text-emerald-700">Discount ({invoice.discountPercent}%)</div>
+                    <div className="font-medium text-emerald-700">
+                      -{currencyFmt(totals.discountAmount, invoice.currency)}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className={createInvoiceStyles.label}>
+                    Tax Percentage (%)
                   </label>
                   <input
                     type="number"

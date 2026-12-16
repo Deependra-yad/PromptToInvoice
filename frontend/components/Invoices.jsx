@@ -321,6 +321,95 @@ export default function InvoicesPage() {
         fetchInvoices();
     }, [fetchInvoices, isSignedIn]);
 
+    useEffect(() => {
+        try {
+            const params = new URLSearchParams(window.location.search);
+            if (params.get("ai") === "1") {
+                setAiOpen(true);
+            }
+        } catch {
+            /* ignore */
+        }
+    }, []);
+
+    async function handleQuickStatus(inv, nextStatus) {
+        try {
+            const token = await obtainToken();
+            const res = await fetch(
+                `${API_BASE}/api/invoices/${encodeURIComponent(inv._id || inv.id)}/status`,
+                {
+                    method: "PATCH",
+                    headers: {
+                        "Content-Type": "application/json",
+                        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                    },
+                    body: JSON.stringify({ status: nextStatus }),
+                }
+            );
+            if (!res.ok) {
+                const j = await res.json().catch(() => null);
+                throw new Error(j?.message || `Status update failed (${res.status})`);
+            }
+            setAllInvoices((prev) =>
+                prev.map((x) =>
+                    x.id === inv.id ? { ...x, status: nextStatus } : x
+                )
+            );
+        } catch (err) {
+            alert(err?.message || "Failed to update status");
+        }
+    }
+
+    async function handleDuplicateInvoice(inv) {
+        try {
+            const token = await obtainToken();
+            const res = await fetch(
+                `${API_BASE}/api/invoices/${encodeURIComponent(inv._id || inv.id)}/duplicate`,
+                {
+                    method: "POST",
+                    headers: {
+                        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                    },
+                }
+            );
+            if (!res.ok) {
+                const j = await res.json().catch(() => null);
+                throw new Error(j?.message || `Duplicate failed (${res.status})`);
+            }
+            await fetchInvoices();
+        } catch (err) {
+            alert(err?.message || "Failed to duplicate invoice");
+        }
+    }
+
+    function handleExportCsv() {
+        if (!filtered.length) return;
+        const headers = ["Invoice Number", "Client", "Email", "Issue Date", "Due Date", "Status", "Currency", "Total"];
+        const rows = filtered.map((inv) => {
+            const client = normalizeClient(inv.client);
+            return [
+                inv.id,
+                client.name || "",
+                client.email || "",
+                inv.issueDate || "",
+                inv.dueDate || "",
+                inv.status || "",
+                inv.currency || "USD",
+                Number(inv.amount || 0).toFixed(2),
+            ];
+        });
+        const csv = [headers, ...rows]
+            .map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+            .join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `invoices-${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+    }
+
     // client-side filtering/sorting (same logic)
     const filtered = useMemo(() => {
         let arr = Array.isArray(allInvoices) ? allInvoices.slice() : [];
@@ -856,6 +945,15 @@ export default function InvoicesPage() {
                         </button>
                         <button
                             type="button"
+                            onClick={handleExportCsv}
+                            disabled={!filtered.length}
+                            className={invoicesStyles.resetButton}
+                            title="Export filtered invoices to CSV"
+                        >
+                            Export CSV
+                        </button>
+                        <button
+                            type="button"
                             onClick={() => fetchInvoices()}
                             className={invoicesStyles.resetButton}
                         >
@@ -981,6 +1079,37 @@ export default function InvoicesPage() {
                                                     className={invoicesStyles.viewButton}
                                                 >
                                                     <EyeIcon className={invoicesStyles.buttonIcon} /> View
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        handleQuickStatus(
+                                                            inv,
+                                                            String(inv.status || "").toLowerCase() === "paid"
+                                                                ? "unpaid"
+                                                                : "paid"
+                                                        )
+                                                    }
+                                                    className="inline-flex items-center px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                                                    title={
+                                                        String(inv.status || "").toLowerCase() === "paid"
+                                                            ? "Mark as Unpaid"
+                                                            : "Mark as Paid"
+                                                    }
+                                                >
+                                                    {String(inv.status || "").toLowerCase() === "paid"
+                                                        ? "Unpaid"
+                                                        : "Mark Paid"}
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleDuplicateInvoice(inv)}
+                                                    className="inline-flex items-center px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors"
+                                                    title="Duplicate invoice"
+                                                >
+                                                    Duplicate
                                                 </button>
 
                                                 <button

@@ -45,6 +45,8 @@ module.exports = {
       // (e.g. via next/font/google) and the arbitrary-value classes are
       // swapped for `font-pacifico`.
       fontFamily: {
+        sans: ["var(--font-sans)", "Inter", "system-ui", "sans-serif"],
+        mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "monospace"],
         pacifico: ["Pacifico", "cursive"],
       },
 

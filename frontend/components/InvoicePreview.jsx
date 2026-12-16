@@ -178,6 +178,15 @@ export default function InvoicePreview() {
   );
   const [profileLoading, setProfileLoading] = useState(false);
 
+  // Premium Preview Enhancements: Template Switcher, Status Toggle, AI Email Reminder
+  const [template, setTemplate] = useState("classic");
+  const [statusUpdating, setStatusUpdating] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
+  const [reminderTone, setReminderTone] = useState("professional");
+  const [reminderLoading, setReminderLoading] = useState(false);
+  const [reminderData, setReminderData] = useState(null);
+  const [copied, setCopied] = useState(false);
+
   const prevTitleRef = useRef(
     typeof document !== "undefined" ? document.title : ""
   );
@@ -402,11 +411,14 @@ export default function InvoicePreview() {
     (s, it) => s + Number(it.qty || 0) * Number(it.unitPrice || 0),
     0
   );
+  const discountPercent = Math.min(100, Math.max(0, Number(invoice.discountPercent ?? 0)));
+  const discountAmount = (subtotal * discountPercent) / 100;
+  const taxableSubtotal = Math.max(0, subtotal - discountAmount);
   const taxPercent = Number(
     invoice.taxPercent ?? profile.defaultTaxPercent ?? 18
   );
-  const tax = (subtotal * taxPercent) / 100;
-  const total = subtotal + tax;
+  const tax = (taxableSubtotal * taxPercent) / 100;
+  const total = taxableSubtotal + tax;
 
   const logo = resolveImageUrl(
     invoice.logoDataUrl ?? profile.logoDataUrl ?? null
@@ -429,6 +441,75 @@ export default function InvoicePreview() {
     router.push(`/app/invoices/${invoice.id}/edit`);
   }
 
+  async function handleQuickStatusChange(nextStatus) {
+    setStatusUpdating(true);
+    try {
+      const token = await obtainToken();
+      const res = await fetch(
+        `${API_BASE}/api/invoices/${encodeURIComponent(invoice._id || invoice.id)}/status`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ status: nextStatus }),
+        }
+      );
+      if (!res.ok) throw new Error("Status update failed");
+      setInvoice((prev) => (prev ? { ...prev, status: nextStatus } : prev));
+    } catch (err) {
+      alert(err?.message || "Failed to update status");
+    } finally {
+      setStatusUpdating(false);
+    }
+  }
+
+  async function generateReminder(toneToUse = reminderTone) {
+    setReminderLoading(true);
+    setCopied(false);
+    try {
+      const token = await obtainToken();
+      const res = await fetch(`${API_BASE}/api/ai/reminder`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          tone: toneToUse,
+          invoice: {
+            ...invoice,
+            client,
+            total,
+            currency: invoiceCurrency,
+            fromBusinessName: invoice.fromBusinessName || profile.businessName || "Our Team",
+          },
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (json?.data) {
+        setReminderData(json.data);
+      }
+    } catch (err) {
+      console.error("Reminder generation failed:", err);
+    } finally {
+      setReminderLoading(false);
+    }
+  }
+
+  function openReminderModal() {
+    setReminderOpen(true);
+    generateReminder(reminderTone);
+  }
+
+  const templateWrapperClass =
+    template === "executive"
+      ? `${invoicePreviewStyles.printArea} border-t-8 border-t-slate-900`
+      : template === "minimal"
+        ? `${invoicePreviewStyles.printArea} border-t-4 border-t-indigo-600`
+        : invoicePreviewStyles.printArea;
+
   return (
     <div className={invoicePreviewStyles.pageContainer}>
       <div className={invoicePreviewStyles.container}>
@@ -448,7 +529,52 @@ export default function InvoicePreview() {
             </p>
           </div>
 
-          <div className={invoicePreviewStyles.headerActions}>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Template switcher */}
+            <div className="inline-flex items-center rounded-xl bg-white border border-slate-200 p-1 shadow-xs">
+              {[
+                { key: "classic", label: "Classic" },
+                { key: "executive", label: "Executive" },
+                { key: "minimal", label: "Minimal" },
+              ].map((tpl) => (
+                <button
+                  key={tpl.key}
+                  type="button"
+                  onClick={() => setTemplate(tpl.key)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${
+                    template === tpl.key
+                      ? "bg-slate-900 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={statusUpdating}
+              onClick={() =>
+                handleQuickStatusChange(
+                  String(invoice.status || "").toLowerCase() === "paid" ? "unpaid" : "paid"
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors disabled:opacity-50"
+            >
+              {String(invoice.status || "").toLowerCase() === "paid"
+                ? "Mark Unpaid"
+                : "Mark Paid"}
+            </button>
+
+            <button
+              type="button"
+              onClick={openReminderModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 shadow-sm transition-all"
+            >
+              AI Reminder Email
+            </button>
+
             <button
               onClick={goToEdit}
               className={invoicePreviewStyles.editInvoiceButton}
@@ -466,7 +592,7 @@ export default function InvoicePreview() {
         </div>
 
         {/* Printable invoice area */}
-        <div id="print-area" className={invoicePreviewStyles.printArea}>
+        <div id="print-area" className={templateWrapperClass}>
           <div className={invoicePreviewStyles.printHeader}>
             <div className={invoicePreviewStyles.companyInfo}>
               {logo && (
@@ -599,6 +725,16 @@ export default function InvoicePreview() {
                       {invoiceCurrency}
                     </span>
                   </div>
+                  {invoice.paymentTerms && (
+                    <div className={invoicePreviewStyles.paymentDetailRow}>
+                      <span className={invoicePreviewStyles.paymentDetailLabel}>
+                        Terms:
+                      </span>
+                      <span className={invoicePreviewStyles.paymentDetailValue}>
+                        {invoice.paymentTerms}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -758,6 +894,16 @@ export default function InvoicePreview() {
                         {currencyFmt(subtotal, invoiceCurrency)}
                       </span>
                     </div>
+                    {discountAmount > 0 && (
+                      <div className={invoicePreviewStyles.totalsRow}>
+                        <span className="text-sm text-emerald-700">
+                          Discount ({discountPercent}%)
+                        </span>
+                        <span className="text-sm font-semibold text-emerald-700">
+                          -{currencyFmt(discountAmount, invoiceCurrency)}
+                        </span>
+                      </div>
+                    )}
                     <div className={invoicePreviewStyles.totalsRow}>
                       <span className={invoicePreviewStyles.totalsLabel}>
                         Tax ({taxPercent}%)
@@ -785,7 +931,8 @@ export default function InvoicePreview() {
           {/* Footer */}
           <div className={invoicePreviewStyles.footer}>
             <div className={invoicePreviewStyles.footerText}>
-              {invoice.terms ||
+              {invoice.paymentTerms ||
+                invoice.terms ||
                 invoice.footnote ||
                 "Thank you for your business. We appreciate your trust in our services."}
             </div>
@@ -795,6 +942,111 @@ export default function InvoicePreview() {
           </div>
         </div>
       </div>
+
+      {/* Smart AI Payment Reminder Modal */}
+      {reminderOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 no-print">
+          <div
+            className="absolute inset-0 bg-slate-900/50 backdrop-blur-xs"
+            onClick={() => setReminderOpen(false)}
+          />
+          <div className="relative z-10 w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  Smart AI Payment Reminder
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Context-aware email for {client.name || "Client"} · #{invoice.invoiceNumber || invoice.id}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderOpen(false)}
+                className="text-slate-400 hover:text-slate-600 text-lg leading-none px-2 py-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {["friendly", "professional", "firm"].map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => {
+                    setReminderTone(t);
+                    generateReminder(t);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-all ${
+                    reminderTone === t
+                      ? "bg-indigo-600 text-white shadow-xs"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+
+            {reminderLoading ? (
+              <div className="py-10 text-center text-sm text-slate-500">
+                Drafting tailored reminder email with Gemini AI...
+              </div>
+            ) : reminderData ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Subject
+                  </label>
+                  <input
+                    type="text"
+                    value={reminderData.subject || ""}
+                    onChange={(e) =>
+                      setReminderData((prev) => ({ ...prev, subject: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Email Body
+                  </label>
+                  <textarea
+                    rows={7}
+                    value={reminderData.body || ""}
+                    onChange={(e) =>
+                      setReminderData((prev) => ({ ...prev, body: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const full = `Subject: ${reminderData.subject}\n\n${reminderData.body}`;
+                      navigator.clipboard?.writeText(full);
+                      setCopied(true);
+                    }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50"
+                  >
+                    {copied ? "Copied!" : "Copy Email"}
+                  </button>
+                  <a
+                    href={`mailto:${encodeURIComponent(client.email || "")}?subject=${encodeURIComponent(
+                      reminderData.subject || ""
+                    )}&body=${encodeURIComponent(reminderData.body || "")}`}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 shadow-xs"
+                  >
+                    Open in Mail App
+                  </a>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

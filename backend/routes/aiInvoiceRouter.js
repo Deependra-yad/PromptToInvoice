@@ -23,9 +23,10 @@ const MODEL_CANDIDATES = [
 ];
 
 function buildInvoicePrompt(promptText) {
+  const today = new Date().toISOString().slice(0, 10);
   const invoiceTemplate = {
     invoiceNumber: `INV-${Math.floor(Math.random() * 9000) + 1000}`,
-    issueDate: new Date().toISOString().slice(0, 10),
+    issueDate: today,
     dueDate: "",
     fromBusinessName: "",
     fromEmail: "",
@@ -45,22 +46,25 @@ function buildInvoicePrompt(promptText) {
         unitPrice: 0,
       },
     ],
+    currency: "USD",
+    discountPercent: 0,
     taxPercent: 0,
+    paymentTerms: "",
     notes: "",
   };
 
   return `
-You are an invoice generation assistant.
+You are an invoice generation assistant. Today's date is ${today}.
 
 Task:
 - Analyze the user's input text.
 - Produce a valid JSON object only.
-- Do not return markdown.
-- Do not return code fences.
-- Do not return explanations.
+- Do not return markdown, code fences, or explanations.
 - The JSON must include all fields from the schema below, even if empty.
-- Dates must be in YYYY-MM-DD format.
-- qty, unitPrice, and taxPercent must be numbers.
+- Dates must be in YYYY-MM-DD format. If the user says "due in 30 days" or "Net 15", compute the exact YYYY-MM-DD dueDate relative to issueDate (or ${today}).
+- currency must be a 3-letter ISO code ("USD", "EUR", or "GBP"); default to "USD" if unspecified.
+- qty, unitPrice, discountPercent, and taxPercent must be numbers.
+- Put payment terms in paymentTerms and thank-you/additional notes in notes.
 
 Schema:
 ${JSON.stringify(invoiceTemplate, null, 2)}
@@ -292,6 +296,73 @@ aiInvoiceRouter.post("/generate", async (req, res) => {
       message: "Internal server error during AI invoice generation.",
       detail: err?.message || String(err),
     });
+  }
+});
+
+// Smart AI Payment Reminder Email Generator
+aiInvoiceRouter.post("/reminder", async (req, res) => {
+  try {
+    const { invoice = {}, tone = "professional" } = req.body || {};
+    const clientName = invoice?.client?.name || "Client";
+    const invNumber = invoice?.invoiceNumber || invoice?.id || "Invoice";
+    const currency = invoice?.currency || "USD";
+    const total = Number(invoice?.total ?? invoice?.amount ?? 0).toFixed(2);
+    const dueDate = invoice?.dueDate || "the due date";
+    const businessName = invoice?.fromBusinessName || "Our Team";
+    const status = String(invoice?.status || "unpaid").toLowerCase();
+
+    const fallback = {
+      subject:
+        tone === "firm"
+          ? `Action Required: Overdue Invoice ${invNumber} (${currency} ${total})`
+          : tone === "friendly"
+            ? `Quick friendly reminder: Invoice ${invNumber} from ${businessName}`
+            : `Payment Reminder: Invoice ${invNumber} (${currency} ${total})`,
+      body:
+        tone === "firm"
+          ? `Dear ${clientName},\n\nThis is a formal reminder that invoice ${invNumber} for ${currency} ${total} (due ${dueDate}) remains unpaid. Please arrange payment at your earliest convenience or reply with the expected settlement date.\n\nBest regards,\n${businessName}`
+          : tone === "friendly"
+            ? `Hi ${clientName},\n\nHope you're having a great week! Just a quick friendly nudge regarding invoice ${invNumber} for ${currency} ${total} (due ${dueDate}). Please let us know if you need another copy or have any questions.\n\nWarm regards,\n${businessName}`
+            : `Hello ${clientName},\n\nWe are writing to follow up on invoice ${invNumber} for ${currency} ${total}, with a due date of ${dueDate}. Please let us know if everything looks good on your end or if we can assist with payment processing.\n\nThank you for your business,\n${businessName}`,
+    };
+
+    if (!API_KEY) {
+      return res.status(200).json({ success: true, model: "fallback", data: fallback });
+    }
+
+    const prompt = `Write a concise, polished invoice reminder email as valid JSON with keys "subject" and "body" only (no markdown or code fences).
+Tone: ${tone} (friendly | professional | firm)
+Business Name: ${businessName}
+Client Name: ${clientName}
+Invoice Number: ${invNumber}
+Status: ${status}
+Amount Due: ${currency} ${total}
+Due Date: ${dueDate}
+Return JSON: {"subject": "...", "body": "..."}`;
+
+    for (const modelName of MODEL_CANDIDATES) {
+      try {
+        const result = await tryGenerateWithModel(modelName, prompt);
+        const jsonText = extractJsonObject(result.text);
+        if (jsonText) {
+          const parsed = JSON.parse(jsonText);
+          if (parsed?.subject && parsed?.body) {
+            return res.status(200).json({
+              success: true,
+              model: result.modelName,
+              data: { subject: String(parsed.subject), body: String(parsed.body) },
+            });
+          }
+        }
+      } catch (err) {
+        console.warn(`Reminder model ${modelName} failed:`, err?.message || err);
+      }
+    }
+
+    return res.status(200).json({ success: true, model: "fallback", data: fallback });
+  } catch (err) {
+    console.error("AI reminder error:", err);
+    return res.status(500).json({ success: false, message: "Failed to generate reminder email." });
   }
 });
 

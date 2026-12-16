@@ -77,10 +77,15 @@ const invoiceSchema = new mongoose.Schema({
     signatureTitle: { type: String, default: "" },
 
     taxPercent: { type: Number, default: 0 }, // US sales tax varies by state, default to 0
+    discountPercent: { type: Number, default: 0 },
+    discountAmount: { type: Number, default: 0 },
 
     subtotal: { type: Number, default: 0 },
     tax: { type: Number, default: 0 },
     total: { type: Number, default: 0 },
+
+    paymentTerms: { type: String, default: "" },
+    notes: { type: String, default: "" },
 },{
     timestamps:true
 });
